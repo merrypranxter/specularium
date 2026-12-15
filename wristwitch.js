@@ -51,9 +51,17 @@ export function createWristwitch(THREE, {renderer, scene, camera, panel, getCell
     hoverMesh.position.set(((cell.x+cell.w/2)/textureWidth-.5)*width,(.5-(cell.y+cell.h/2)/textureHeight)*height,.002);
     hoverMesh.scale.set(cell.w/textureWidth*width,cell.h/textureHeight*height,1);}
   function resize(multiplier){menuScale=THREE.MathUtils.clamp(menuScale*multiplier,.75,1.65);panel.scale.setScalar(menuScale);panel.updateWorldMatrix(true,false);resetTouch();saveSettings();}
-  function reset(){dragHand=null;resetTouch();stopTool();rig.rotation.set(0,0,0);rig.position.set(0,0,0);rig.updateMatrixWorld(true);
-    camera.getWorldPosition(head);rig.position.x=-head.x;rig.position.z=-head.z;rig.updateMatrixWorld(true);
-    pinned=false;manualHidden=false;setOpen(true);positionPanel();onReset();}
+  function travelTo(x,z,{floor=0,yaw=null}={}){
+    if(![x,z,floor].every(Number.isFinite))return false;
+    dragHand=null;resetTouch();stopTool();
+    if(Number.isFinite(yaw))rig.rotation.y=yaw;
+    rig.updateMatrixWorld(true);renderer.xr.updateCamera?.(camera);camera.getWorldPosition(head);
+    rig.position.x+=x-head.x;rig.position.z+=z-head.z;rig.position.y=floor;
+    rig.updateMatrixWorld(true);renderer.xr.updateCamera?.(camera);
+    // Never leave the user's controls behind after a discontinuous jump.
+    pinned=false;manualHidden=false;setOpen(true);positionPanel();redraw();return true;
+  }
+  function reset(){travelTo(0,0,{floor:0,yaw:0});onReset();}
   function axes(c){const a=c?.userData.source?.gamepad?.axes||[];let x=a.length>=4?a[2]:a[0]||0,y=a.length>=4?a[3]:a[1]||0;
     return [Math.abs(x)>.18?x:0,Math.abs(y)>.18?y:0];}
   for(let i=0;i<2;i++){const c=renderer.xr.getController(i),g=renderer.xr.getControllerGrip(i);controllers.push(c);grips.push(g);
@@ -87,7 +95,7 @@ export function createWristwitch(THREE, {renderer, scene, camera, panel, getCell
     const [mx,my]=axes(left),[tx]=axes(r);camera.getWorldDirection(dir);dir.y=0;
     if(dir.lengthSq()<.0001)dir.set(0,0,-1);dir.normalize();right.crossVectors(dir,yAxis).normalize();
     if(mx||my){if(activeTool)stopTool();offset.copy(right).multiplyScalar(mx).addScaledVector(dir,-my);if(offset.lengthSq()>1)offset.normalize();rig.position.addScaledVector(offset,dt*moveSpeed);
-      if(Number.isFinite(bounds)){rig.position.x=THREE.MathUtils.clamp(rig.position.x,-bounds,bounds);rig.position.z=THREE.MathUtils.clamp(rig.position.z,-bounds,bounds);}}
+      const limit=typeof bounds==='function'?bounds():bounds;if(Number.isFinite(limit)){rig.position.x=THREE.MathUtils.clamp(rig.position.x,-limit,limit);rig.position.z=THREE.MathUtils.clamp(rig.position.z,-limit,limit);}}
     if(Math.abs(tx)>.65&&turnReady){turnReady=false;stopTool();camera.getWorldPosition(pivot);
       const angle=-Math.sign(tx)*snapAngle;rig.position.sub(pivot).applyAxisAngle(yAxis,angle).add(pivot);rig.rotation.y+=angle;}
     else if(Math.abs(tx)<.25)turnReady=true;
@@ -114,5 +122,5 @@ export function createWristwitch(THREE, {renderer, scene, camera, panel, getCell
       previousTouch.copy(local);hasPreviousTouch=true;
     }else{highlight(null);resetTouch();if(tool)tool.userData.ball.material.color.setHex(0xffb9ff);}
   }
-  return {rig,controllers,update,reset,toggle,pin,resize,configure,get settings(){return {menuHand,menuScale,moveSpeed,autoReveal,directTouch};},get open(){return opened;},get pinned(){return pinned;}};
+  return {rig,controllers,update,reset,travelTo,toggle,pin,resize,configure,get settings(){return {menuHand,menuScale,moveSpeed,autoReveal,directTouch};},get open(){return opened;},get pinned(){return pinned;}};
 }
