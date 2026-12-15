@@ -15,7 +15,10 @@ export function createWristwitch(THREE, {renderer, scene, camera, panel, getCell
     lastTime=0,turnReady=true,homeDown=false,lastTap=-Infinity,activeTool=null,dragHand=null,menuScale=1;
   const dragOffset=new THREE.Vector3(), previousTouch=new THREE.Vector3(), crossing=new THREE.Vector3();
   let touchArmed=false,hasPreviousTouch=false,autoReveal=true,directTouch=true;
-  let sliderDrag=null,lastSliderFrame=0;
+  let sliderDrag=null,lastSliderFrame=0,session=null,lastAction='Ready',actionCount=0,paused=false;
+  function recordAction(label){lastAction=label;actionCount++;}
+  function releaseInputs(){endSlider();stopTool();dragHand=null;resetTouch();for(const c of controllers){c.userData.selectHeld=false;c.userData.squeezeHeld=false;}}
+  function recover(){releaseInputs();menuHand=byHand(menuHand)?menuHand:byHand(opposite())?opposite():menuHand;autoReveal=false;directTouch=false;pinned=false;manualHidden=false;setOpen(true);positionPanel();saveSettings();recordAction('Recovery: trigger mode');redraw();}
   const planePoint=new THREE.Vector3(),planeLocal=new THREE.Vector3(),planeNormal=new THREE.Vector3(),planeOrigin=new THREE.Vector3(),sliderPlane=new THREE.Plane();
   try{const saved=JSON.parse(localStorage.getItem(settingsKey)||'null');if(saved){if(['left','right'].includes(saved.menuHand))menuHand=saved.menuHand;if(Number.isFinite(saved.menuScale))menuScale=THREE.MathUtils.clamp(saved.menuScale,.75,1.65);if(Number.isFinite(saved.moveSpeed))moveSpeed=THREE.MathUtils.clamp(saved.moveSpeed,.45,2.5);if(typeof saved.autoReveal==='boolean')autoReveal=saved.autoReveal;if(typeof saved.directTouch==='boolean')directTouch=saved.directTouch;}}catch{}
   panel.scale.setScalar(menuScale);
@@ -25,7 +28,7 @@ export function createWristwitch(THREE, {renderer, scene, camera, panel, getCell
   function sliderValue(cell,x){const t=THREE.MathUtils.clamp((x-cell.x)/cell.w,0,1);const lo=cell.min??0,hi=cell.max??1,step=cell.step??.01;return THREE.MathUtils.clamp(lo+Math.round((hi-lo)*t/step)*step,lo,hi);}
   function setSlider(cell,x,drag=null){const value=sliderValue(cell,x);if(drag&&drag.value===value)return;if(drag)drag.value=value;cell.onChange(value);redraw();}
   function sliderX(p){return (p.x/width+.5)*textureWidth;}
-  function beginSlider(cell,c,x,kind){stopTool();endSlider();sliderDrag={cell,hand:c,kind,value:undefined};lastSliderFrame=0;setSlider(cell,x,sliderDrag);haptic(c);}
+  function beginSlider(cell,c,x,kind){stopTool();endSlider();sliderDrag={cell,hand:c,kind,value:undefined};lastSliderFrame=0;setSlider(cell,x,sliderDrag);recordAction('Slider captured');haptic(c);}
   function updateSlider(now){if(!sliderDrag||now-lastSliderFrame<80)return;lastSliderFrame=now;const d=sliderDrag;panel.updateWorldMatrix(true,false);if(d.kind==='touch'){d.hand.userData.ball.getWorldPosition(planeLocal);panel.worldToLocal(planeLocal);if(Math.abs(planeLocal.z)>.065){endSlider();return;}setSlider(d.cell,sliderX(planeLocal),d);return;}d.hand.getWorldPosition(origin);d.hand.getWorldQuaternion(q);dir.set(0,0,-1).applyQuaternion(q);panel.getWorldPosition(planeOrigin);planeNormal.set(0,0,1).transformDirection(panel.matrixWorld);sliderPlane.setFromNormalAndCoplanarPoint(planeNormal,planeOrigin);ray.set(origin,dir);if(ray.ray.intersectPlane(sliderPlane,planePoint)&&planePoint.distanceTo(origin)<4){panel.worldToLocal(planeLocal.copy(planePoint));setSlider(d.cell,sliderX(planeLocal),d);}}
   function configure(options){endSlider();stopTool();dragHand=null;resetTouch();if(['left','right'].includes(options.menuHand)){menuHand=options.menuHand;raised=false;pinned=false;manualHidden=false;}if(Number.isFinite(options.moveSpeed))moveSpeed=THREE.MathUtils.clamp(options.moveSpeed,.45,2.5);if(typeof options.autoReveal==='boolean'){autoReveal=options.autoReveal;raised=false;manualHidden=false;}if(typeof options.directTouch==='boolean')directTouch=options.directTouch;saveSettings();if(opened&&!pinned)positionPanel();redraw();}
   panel.visible=false; panel.material.fog=false; panel.material.depthWrite=false;
@@ -33,7 +36,7 @@ export function createWristwitch(THREE, {renderer, scene, camera, panel, getCell
   const hoverMesh=new THREE.Mesh(new THREE.PlaneGeometry(1,1),
     new THREE.MeshBasicMaterial({color:0x70ffd9,transparent:true,opacity:.24,depthTest:false,depthWrite:false,fog:false,side:THREE.DoubleSide}));
   hoverMesh.position.z=.002; hoverMesh.renderOrder=panel.renderOrder+1; hoverMesh.visible=false;panel.add(hoverMesh);
-  function byHand(hand){return controllers.find(c=>c.userData.source?.handedness===hand&&c.userData.connected);}
+  function byHand(hand){return controllers.find(c=>c.userData.source?.handedness===hand&&c.userData.connected&&c.visible);}
   const opposite=()=>menuHand==='left'?'right':'left';
   function stopTool(){if(activeTool){const c=activeTool;activeTool=null;onToolEnd(c);}}
   function setOpen(value){if(opened===value)return;endSlider();opened=value;panel.visible=value;resetTouch();hover=null;hoverMesh.visible=false;
@@ -43,7 +46,7 @@ export function createWristwitch(THREE, {renderer, scene, camera, panel, getCell
   function haptic(c){try{const g=c.userData.source?.gamepad;const a=g?.hapticActuators?.[0];if(a?.pulse)Promise.resolve(a.pulse(.4,35)).catch(()=>{});}catch{}}
   function cellAt(x,y){return getCells().find(c=>x>=c.x&&x<=c.x+c.w&&y>=c.y&&y<=c.y+c.h);}
   function fromLocal(p){return cellAt((p.x/width+.5)*textureWidth,(.5-p.y/height)*textureHeight);}
-  function activate(cell,c){const now=performance.now();if(!cell||typeof cell.fn!=='function'||now-lastTap<230)return false;lastTap=now;cell.fn();haptic(c);redraw();return true;}
+  function activate(cell,c){const now=performance.now();if(!cell||typeof cell.fn!=='function'||now-lastTap<230)return false;lastTap=now;cell.fn();recordAction('Button activated');haptic(c);redraw();return true;}
   function aimHit(c){c.getWorldPosition(origin);c.getWorldQuaternion(q);dir.set(0,0,-1).applyQuaternion(q);ray.set(origin,dir);ray.far=3;panel.updateWorldMatrix(true,false);return ray.intersectObject(panel,false)[0]||null;}
   function hitCell(hit){return hit?.uv?cellAt(hit.uv.x*textureWidth,(1-hit.uv.y)*textureHeight):null;}
   function aim(c){return hitCell(aimHit(c));}
@@ -73,7 +76,7 @@ export function createWristwitch(THREE, {renderer, scene, camera, panel, getCell
   function axes(c){const a=c?.userData.source?.gamepad?.axes||[];let x=a.length>=4?a[2]:a[0]||0,y=a.length>=4?a[3]:a[1]||0;
     return [Math.abs(x)>.18?x:0,Math.abs(y)>.18?y:0];}
   for(let i=0;i<2;i++){const c=renderer.xr.getController(i),g=renderer.xr.getControllerGrip(i);controllers.push(c);grips.push(g);
-    c.userData.index=i;c.userData.connected=false;rig.add(c,g);
+    c.userData.index=i;c.userData.connected=false;c.userData.selectHeld=false;c.userData.squeezeHeld=false;rig.add(c,g);
     const beacon=new THREE.Mesh(new THREE.SphereGeometry(.028,12,8),new THREE.MeshBasicMaterial({color:0xb77aff,fog:false}));beacon.visible=false;g.add(beacon);c.userData.beacon=beacon;
     const pointer=new THREE.Group();c.add(pointer);c.userData.pointer=pointer;
     const line=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(),new THREE.Vector3(0,0,-1)]),
@@ -81,25 +84,30 @@ export function createWristwitch(THREE, {renderer, scene, camera, panel, getCell
     const ball=new THREE.Mesh(new THREE.SphereGeometry(.012,10,8),new THREE.MeshBasicMaterial({color:0xffb9ff,depthTest:false,depthWrite:false,fog:false}));
     const beam=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(),new THREE.Vector3(0,0,-1)]),new THREE.LineBasicMaterial({color:0x70ffd9,transparent:true,opacity:.48,depthTest:false,depthWrite:false,fog:false}));beam.scale.z=2;beam.visible=false;pointer.add(beam);c.userData.beam=beam;
     ball.position.z=-.22;ball.renderOrder=panel.renderOrder+2;pointer.add(ball);c.userData.ball=ball;c.userData.line=line;
-    c.addEventListener('connected',e=>{c.userData.source=e.data;c.userData.connected=true;c.userData.handedness=e.data.handedness;});
-    c.addEventListener('disconnected',()=>{if(activeTool===c)stopTool();if(sliderDrag?.hand===c)endSlider();if(dragHand===c)dragHand=null;c.userData.connected=false;c.userData.source=null;resetTouch();});
-    c.addEventListener('selectstart',()=>{if(c.userData.handedness===menuHand){toggle();return;}
+    c.addEventListener('connected',e=>{c.userData.source=e.data;c.userData.connected=true;c.userData.handedness=e.data.handedness;c.userData.selectHeld=false;c.userData.squeezeHeld=false;recordAction(e.data.handedness+' connected');});
+    c.addEventListener('disconnected',()=>{if(activeTool===c)stopTool();if(sliderDrag?.hand===c)endSlider();if(dragHand===c)dragHand=null;c.userData.connected=false;c.userData.source=null;c.userData.selectHeld=false;c.userData.squeezeHeld=false;resetTouch();recordAction('Controller disconnected');});
+    function selectStart(){if(paused||c.userData.selectHeld)return;c.userData.selectHeld=true;recordAction(c.userData.handedness+' trigger');if(c.userData.handedness===menuHand){toggle();return;}
       if(c.userData.handedness!==opposite()||dragHand)return;
       if(opened){const hit=aimHit(c);const cell=hitCell(hit);c.userData.ball.getWorldPosition(tip);panel.worldToLocal(local.copy(tip));const contact=directTouch&&Math.abs(local.z)<.055?fromLocal(local):null;if(contact||hit){const chosen=contact||cell;if(chosen?.onChange){beginSlider(chosen,c,contact?sliderX(local):hit.uv.x*textureWidth,'ray');return;}if(!(contact&&latched))activate(chosen,c);if(contact)latched=true;return;}if(!pinned)return;}
-      if(!activeTool){activeTool=c;onToolStart(c);}});
-    c.addEventListener('selectend',()=>{if(sliderDrag?.hand===c)endSlider();if(activeTool===c)stopTool();});
-    c.addEventListener('squeezestart',()=>{endSlider();if(c.userData.handedness===menuHand){pin();return;}if(opened&&c.userData.handedness===opposite()){stopTool();pinned=true;dragHand=c;c.getWorldPosition(origin);dragOffset.copy(panel.position).sub(origin);latched=true;}});
-    c.addEventListener('squeezeend',()=>{if(dragHand===c){dragHand=null;resetTouch();}});
+      if(!activeTool){activeTool=c;onToolStart(c);}}
+    function selectEnd(){c.userData.selectHeld=false;if(sliderDrag?.hand===c)endSlider();if(activeTool===c)stopTool();}
+    function squeezeStart(){if(paused||c.userData.squeezeHeld)return;c.userData.squeezeHeld=true;recordAction(c.userData.handedness+' grip');endSlider();if(c.userData.handedness===menuHand){pin();return;}if(opened&&c.userData.handedness===opposite()){stopTool();pinned=true;dragHand=c;c.getWorldPosition(origin);dragOffset.copy(panel.position).sub(origin);latched=true;}}
+    function squeezeEnd(){c.userData.squeezeHeld=false;if(dragHand===c){dragHand=null;resetTouch();}}
+    c.userData.input={selectStart,selectEnd,squeezeStart,squeezeEnd};
+    c.addEventListener('selectstart',selectStart);c.addEventListener('selectend',selectEnd);c.addEventListener('squeezestart',squeezeStart);c.addEventListener('squeezeend',squeezeEnd);
   }
-  function sessionStart(){rig.position.set(0,0,0);rig.rotation.set(0,0,0);lastTime=0;turnReady=true;homeDown=false;lastTap=-Infinity;raised=false;manualHidden=false;pinned=false;setOpen(true);}
-  function sessionEnd(){endSlider();stopTool();setOpen(false);rig.position.set(0,0,0);rig.rotation.set(0,0,0);lastTime=0;for(const c of controllers){c.userData.connected=false;c.userData.source=null;}}
+  function visibilityChanged(){paused=session?.visibilityState!=='visible';if(paused)releaseInputs();else{lastTime=0;resetTouch();}recordAction(paused?'XR paused':'XR resumed');}
+  function sessionStart(){session=renderer.xr.getSession();paused=false;session?.addEventListener('visibilitychange',visibilityChanged);rig.position.set(0,0,0);rig.rotation.set(0,0,0);lastTime=0;turnReady=true;homeDown=false;lastTap=-Infinity;raised=false;manualHidden=false;pinned=false;setOpen(true);}
+  function sessionEnd(){session?.removeEventListener('visibilitychange',visibilityChanged);session=null;paused=false;releaseInputs();setOpen(false);rig.position.set(0,0,0);rig.rotation.set(0,0,0);lastTime=0;for(const c of controllers){c.userData.connected=false;c.userData.source=null;}}
   renderer.xr.addEventListener('sessionstart',sessionStart);renderer.xr.addEventListener('sessionend',sessionEnd);
   function update(now=performance.now()){
-    if(!renderer.xr.isPresenting)return;
+    if(!renderer.xr.isPresenting||paused)return;
     // Three.js updates the XR camera during render; refresh before reading the pose for input.
     renderer.xr.updateCamera?.(camera);
     const dt=lastTime?Math.min(.05,Math.max(0,(now-lastTime)/1000)):0;lastTime=now;
     const left=byHand('left'),r=byHand('right'),menu=byHand(menuHand),tool=byHand(opposite());
+    // Recover missing event edges on tracked, XR-standard gamepads. Event handlers are idempotent.
+    for(const c of controllers){if(!c.userData.connected||!c.visible){if(c.userData.selectHeld||c.userData.squeezeHeld){c.userData.input.selectEnd();c.userData.input.squeezeEnd();}continue;}const g=c.userData.source?.gamepad;if(g?.mapping!=='xr-standard')continue;const b=g.buttons;if(b[0]){if(b[0].pressed&&!c.userData.selectHeld)c.userData.input.selectStart();else if(!b[0].pressed&&c.userData.selectHeld)c.userData.input.selectEnd();}if(b[1]){if(b[1].pressed&&!c.userData.squeezeHeld)c.userData.input.squeezeStart();else if(!b[1].pressed&&c.userData.squeezeHeld)c.userData.input.squeezeEnd();}}
     const [mx,my]=axes(left),[tx]=axes(r);camera.getWorldDirection(dir);dir.y=0;
     if(dir.lengthSq()<.0001)dir.set(0,0,-1);dir.normalize();right.crossVectors(dir,yAxis).normalize();
     if((mx||my)&&!sliderDrag&&!dragHand){if(activeTool)stopTool();offset.copy(right).multiplyScalar(mx).addScaledVector(dir,-my);if(offset.lengthSq()>1)offset.normalize();rig.position.addScaledVector(offset,dt*moveSpeed);
@@ -131,5 +139,5 @@ export function createWristwitch(THREE, {renderer, scene, camera, panel, getCell
       previousTouch.copy(local);hasPreviousTouch=true;
     }else{highlight(null);resetTouch();if(tool)tool.userData.ball.material.color.setHex(0xffb9ff);}
   }
-  return {rig,controllers,update,reset,travelTo,toggle,pin,resize,configure,get settings(){return {menuHand,menuScale,moveSpeed,autoReveal,directTouch};},get open(){return opened;},get pinned(){return pinned;}};
+  return {rig,controllers,update,reset,travelTo,toggle,pin,resize,configure,recover,get diagnostics(){return {left:!!byHand('left'),right:!!byHand('right'),lastAction,actionCount,paused,slider:!!sliderDrag,grab:!!dragHand,menu:opened};},get settings(){return {menuHand,menuScale,moveSpeed,autoReveal,directTouch};},get open(){return opened;},get pinned(){return pinned;}};
 }
