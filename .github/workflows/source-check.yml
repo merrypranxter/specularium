@@ -1,0 +1,26 @@
+name: Source validation
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check JavaScript modules
+        run: |
+          node --input-type=module --check < wristwitch.js
+          python3 - <<'PY'
+          import re, pathlib
+          html = pathlib.Path('index.html').read_text()
+          scripts = re.findall(r'<script\s+type="module"[^>]*>(.*?)</script>', html, re.S)
+          assert scripts, 'No application module found'
+          for i, script in enumerate(scripts):
+              pathlib.Path(f'/tmp/specularium-{i}.mjs').write_text(script)
+          PY
+          for f in /tmp/specularium-*.mjs; do node --check "$f"; done
